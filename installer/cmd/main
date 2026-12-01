@@ -1,0 +1,92 @@
+#!/bin/bash
+
+# ============================================================
+# main - 运行控制脚本
+# 由于 i915-sriov-dkms 是内核模块，不是常驻服务，
+# 此脚本提供 start/stop/status 接口用于应用中心管理
+# ============================================================
+
+LOG="${TRIM_PKGVAR:-/tmp}/i915-sriov-status.log"
+MODULE_VERSION="2026.11.26"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [i915-sriov] $1" >> "$LOG"
+}
+
+# 检查 DKMS 模块是否已安装
+check_dkms_installed() {
+    dkms status i915-sriov-dkms/"$MODULE_VERSION" 2>/dev/null | grep -q "installed"
+    return $?
+}
+
+# 检查 i915 模块是否已加载
+check_i915_loaded() {
+    lsmod | grep -q "^i915"
+    return $?
+}
+
+# 检查 render 节点是否存在
+check_render_node() {
+    [ -c /dev/dri/renderD128 ]
+    return $?
+}
+
+# 检查 xe 是否被屏蔽
+check_xe_blacklisted() {
+    if [ -f /etc/modprobe.d/blacklist-xe.conf ]; then
+        grep -q "blacklist xe" /etc/modprobe.d/blacklist-xe.conf
+        return $?
+    fi
+    # 也检查内核命令行
+    cat /proc/cmdline 2>/dev/null | grep -q "module_blacklist=xe"
+    return $?
+}
+
+# 检查 GuC 是否启用
+check_guc_enabled() {
+    local guc_val=$(cat /sys/module/i915/parameters/enable_guc 2>/dev/null)
+    [ "$guc_val" = "3" ]
+    return $?
+}
+
+case "$1" in
+  start)
+    log "start 请求 - i915-sriov-dkms 是内核模块，无需启动服务"
+    log "  DKMS 已安装: $(check_dkms_installed && echo 'YES' || echo 'NO')"
+    log "  i915 已加载: $(check_i915_loaded && echo 'YES' || echo 'NO')"
+    log "  render 节点: $(check_render_node && echo 'EXISTS' || echo 'MISSING')"
+    log "  xe 屏蔽: $(check_xe_blacklisted && echo 'YES' || echo 'NO')"
+    log "  GuC=3: $(check_guc_enabled && echo 'YES' || echo 'NO')"
+    # 内核模块不需要手动启动，如果已安装则返回成功
+    if check_dkms_installed; then
+      exit 0
+    else
+      echo "i915-sriov-dkms 未安装或安装失败" > "$TRIM_TEMP_LOGFILE"
+      exit 1
+    fi
+    ;;
+
+  stop)
+    log "stop 请求 - i915-sriov-dkms 是内核模块，无需停止服务"
+    # 内核模块不需要停止
+    exit 0
+    ;;
+
+  status)
+    log "status 请求"
+    log "  DKMS: $(check_dkms_installed && echo 'installed' || echo 'not installed')"
+    log "  i915: $(check_i915_loaded && echo 'loaded' || echo 'not loaded')"
+    log "  render: $(check_render_node && echo 'exists' || echo 'missing')"
+
+    if check_dkms_installed && check_i915_loaded; then
+      exit 0   # 正在运行（已安装且已加载）
+    else
+      exit 3   # 未运行
+    fi
+    ;;
+
+  *)
+    echo "Usage: $0 {start|stop|status}" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
+esac

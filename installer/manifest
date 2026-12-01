@@ -1,0 +1,17 @@
+appname      = i915-sriov-installer
+version      = 2026.11.26
+display_name = i915 SR-IOV 驱动安装器
+desc         = <p>Intel i915/xe SR-IOV DKMS 驱动安装器，上游 strongtz/i915-sriov-dkms 2026.11.26，支持内核 6.18/6.19/7.0~7.3.x。已在飞牛 fnOS 1.2.1202（内核 6.18.18.c1274-trim）上适配。安装时通过 DKMS 现场编译模块，配置 GuC 与 SR-IOV 内核参数。</p><p>适用于 PVE 虚拟化环境下飞牛 NAS 核显直通场景（Intel N100/N150 等 Alder Lake-N 平台）。注意：SR-IOV 的 VF 创建通常还需在 PVE 宿主机侧配置。</p>
+platform     = x86
+source       = thirdparty
+maintainer   = strongtz/i915-sriov-dkms
+maintainer_url = https://github.com/strongtz/i915-sriov-dkms
+distributor  = community
+distributor_url = https://github.com/strongtz/i915-sriov-dkms/releases
+helpurl      = https://github.com/strongtz/i915-sriov-dkms
+os_min_version = 1.2.0
+ctl_stop     = false
+checkport    = false
+install_type = root
+disable_authorization_path = true
+changelog    = 2026.11.26: 同步上游 2026.11.26（修复 7.3.6 编译错误、Gen12 SR-IOV PF/VF 切换损坏）；适配飞牛 6.18.18.c1274-trim 内核；增强 kernel headers 探测与失败诊断；补齐 intel_iommu/i915.max_vfs 参数并可在卸载时回滚。

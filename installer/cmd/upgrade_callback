@@ -1,0 +1,150 @@
+#!/bin/bash
+set -e
+
+# ============================================================
+# 升级后回调 (upgrade_callback)
+# 文件已更新到 TRIM_APPDEST，重新编译安装新版本
+# ============================================================
+
+LOG="${TRIM_TEMP_LOGFILE:-/tmp/i915-sriov-upgrade.log}"
+MODULE_VERSION="2026.11.26"
+KVER="$(uname -r)"
+BUILD_DIR="/usr/src/i915-sriov-dkms-${MODULE_VERSION}"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [i915-upgrade] $1" | tee -a "$LOG"
+}
+
+error() {
+    log "ERROR: $1"
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-$LOG}"
+    exit 1
+}
+
+log "=== 升级后编译安装 $MODULE_VERSION / 内核 $KVER ==="
+
+# ----------------------------------------------------------
+# 定位源码包
+# ----------------------------------------------------------
+SRC_TAR=""
+POSSIBLE_PATHS=(
+    "${TRIM_APPDEST}/bin/i915-sriov-dkms-${MODULE_VERSION}.tar.gz"
+    "${TRIM_APPDEST}/app/bin/i915-sriov-dkms-${MODULE_VERSION}.tar.gz"
+    "/var/apps/i915-sriov-installer/target/bin/i915-sriov-dkms-${MODULE_VERSION}.tar.gz"
+    "/var/apps/i915-sriov-installer/target/app/bin/i915-sriov-dkms-${MODULE_VERSION}.tar.gz"
+)
+for path in "${POSSIBLE_PATHS[@]}"; do
+    if [ -f "$path" ]; then
+        SRC_TAR="$path"
+        log "  找到源码包: $SRC_TAR"
+        break
+    fi
+done
+
+if [ -z "$SRC_TAR" ] && [ -n "${TRIM_APPDEST:-}" ] && [ -d "$TRIM_APPDEST" ]; then
+    FOUND=$(find "$TRIM_APPDEST" -name "i915-sriov-dkms-*.tar.gz" -type f 2>/dev/null | head -1)
+    if [ -n "$FOUND" ]; then
+        SRC_TAR="$FOUND"
+        log "  搜索到源码包: $SRC_TAR"
+    fi
+fi
+
+if [ -z "$SRC_TAR" ]; then
+    FOUND=$(find /var/apps/i915-sriov-installer -name "i915-sriov-dkms-*.tar.gz" -type f 2>/dev/null | head -1)
+    if [ -n "$FOUND" ]; then
+        SRC_TAR="$FOUND"
+        log "  搜索到源码包: $SRC_TAR"
+    fi
+fi
+
+if [ -z "$SRC_TAR" ]; then
+    error "无法找到源码包。TRIM_APPDEST=${TRIM_APPDEST:-<empty>}"
+fi
+
+# ----------------------------------------------------------
+# 卸载旧版本并解压新源码
+# ----------------------------------------------------------
+if dkms status i915-sriov-dkms 2>/dev/null | grep -q "installed"; then
+    OLD_VER=$(dkms status i915-sriov-dkms 2>/dev/null | head -1 | grep -oP 'i915-sriov-dkms/\K[^/,]+' || true)
+    if [ -n "$OLD_VER" ]; then
+        dkms remove "i915-sriov-dkms/$OLD_VER" --all >>"$LOG" 2>&1 || true
+    fi
+fi
+
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+tar xzf "$SRC_TAR" -C "$BUILD_DIR"
+[ -f "$BUILD_DIR/dkms.conf" ] || error "dkms.conf 不存在，源码解压失败"
+grep -q "PACKAGE_VERSION=\"$MODULE_VERSION\"" "$BUILD_DIR/dkms.conf" || error "源码版本与安装器不一致"
+log "  [OK] 新版本源码已解压"
+
+# ----------------------------------------------------------
+# DKMS add / build / install
+# ----------------------------------------------------------
+dkms add -m i915-sriov-dkms -v "$MODULE_VERSION" >>"$LOG" 2>&1 || {
+    dkms remove "i915-sriov-dkms/$MODULE_VERSION" --all >>"$LOG" 2>&1 || true
+    dkms add -m i915-sriov-dkms -v "$MODULE_VERSION" >>"$LOG" 2>&1
+}
+log "  [OK] DKMS add 完成"
+
+dkms build -m i915-sriov-dkms -v "$MODULE_VERSION" -k "$KVER" >>"$LOG" 2>&1 || {
+    BUILD_LOG="/var/lib/dkms/i915-sriov-dkms/${MODULE_VERSION}/build/make.log"
+    if [ -f "$BUILD_LOG" ]; then
+        tail -100 "$BUILD_LOG" >>"$LOG" 2>&1
+    fi
+    error "DKMS 编译失败，内核: $KVER。详细日志见 $LOG"
+}
+log "  [OK] 编译成功"
+
+dkms install -m i915-sriov-dkms -v "$MODULE_VERSION" -k "$KVER" >>"$LOG" 2>&1 || error "DKMS install 失败。"
+log "  [OK] 安装成功"
+
+# ----------------------------------------------------------
+# 驱动参数（覆盖安装走 upgrade_*，这里必须复刻 install_callback 的配置）
+# ----------------------------------------------------------
+GRUB_FILE="/etc/default/grub"
+GRUB_MARKER="/etc/.i915-sriov-grub-params"
+
+if [ ! -f /etc/modprobe.d/blacklist-xe.conf ]; then
+    echo "blacklist xe" > /etc/modprobe.d/blacklist-xe.conf
+else
+    grep -q "blacklist xe" /etc/modprobe.d/blacklist-xe.conf || echo "blacklist xe" >> /etc/modprobe.d/blacklist-xe.conf
+fi
+log "  [OK] blacklist xe 已配置"
+
+if [ ! -f /etc/modprobe.d/i915.conf ]; then
+    echo "options i915 enable_guc=3" > /etc/modprobe.d/i915.conf
+else
+    grep -q "enable_guc" /etc/modprobe.d/i915.conf || echo "options i915 enable_guc=3" >> /etc/modprobe.d/i915.conf
+fi
+log "  [OK] /etc/modprobe.d/i915.conf 已配置"
+
+ADDED=""
+if [ -f "$GRUB_FILE" ]; then
+    CURRENT_CMDLINE=$(grep "^GRUB_CMDLINE_LINUX_DEFAULT=" "$GRUB_FILE" | head -1 | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//;s/"$//')
+    NEW_CMDLINE="$CURRENT_CMDLINE"
+    for PARAM in "intel_iommu=on" "i915.enable_guc=3" "i915.max_vfs=7" "module_blacklist=xe"; do
+        if ! echo " $NEW_CMDLINE " | grep -q " $PARAM "; then
+            NEW_CMDLINE="$NEW_CMDLINE $PARAM"
+            ADDED="$ADDED $PARAM"
+        fi
+    done
+    NEW_CMDLINE=$(echo "$NEW_CMDLINE" | xargs)
+    if [ -n "$ADDED" ]; then
+        log "  新增 GRUB 参数:$ADDED"
+        sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW_CMDLINE\"|" "$GRUB_FILE"
+        echo "$ADDED" > "$GRUB_MARKER"
+        command -v update-grub >/dev/null 2>&1 && update-grub >>"$LOG" 2>&1 || log "  update-grub 跳过/警告"
+        command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u -k all >>"$LOG" 2>&1 || log "  update-initramfs 跳过/警告"
+        log "  [OK] GRUB 与 initramfs 已更新"
+    else
+        log "  GRUB 参数已包含所需配置"
+    fi
+else
+    log "  警告: $GRUB_FILE 不存在，跳过 GRUB 配置"
+fi
+
+dkms status i915-sriov-dkms >>"$LOG" 2>&1 || true
+log "=== 升级完成，请重启系统使新驱动生效 ==="
+log "重启后验证: lsmod | grep -E 'i915|xe'; ls -l /dev/dri/; cat /sys/module/i915/parameters/enable_guc"
+exit 0

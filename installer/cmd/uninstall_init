@@ -1,0 +1,95 @@
+#!/bin/bash
+set -e
+
+# ============================================================
+# 卸载前脚本 (uninstall_init)
+# 清理 i915-sriov-dkms 模块和本安装器添加的配置
+# ============================================================
+
+LOG="${TRIM_TEMP_LOGFILE:-/tmp/i915-sriov-uninstall.log}"
+GRUB_FILE="/etc/default/grub"
+GRUB_MARKER="/etc/.i915-sriov-grub-params"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [i915-uninstaller] $1" | tee -a "$LOG"
+}
+
+log "=== i915-sriov-dkms 卸载开始 ==="
+
+# ----------------------------------------------------------
+# 1. 卸载 DKMS 模块
+# ----------------------------------------------------------
+log "步骤 1/3: 卸载 DKMS 模块..."
+INSTALLED_VERSIONS=$(dkms status i915-sriov-dkms 2>/dev/null | grep "installed" | grep -oP 'i915-sriov-dkms/\K[^:]+' || true)
+
+if [ -n "$INSTALLED_VERSIONS" ]; then
+    for VER in $INSTALLED_VERSIONS; do
+        log "  卸载版本: $VER"
+        dkms remove "i915-sriov-dkms/$VER" --all >>"$LOG" 2>&1 || true
+        rm -rf "/usr/src/i915-sriov-dkms-$VER"
+        log "  版本 $VER 已卸载"
+    done
+else
+    log "  未找到已安装的 DKMS 模块"
+fi
+
+# ----------------------------------------------------------
+# 2. 清理配置文件
+# ----------------------------------------------------------
+log "步骤 2/3: 清理配置文件..."
+if [ -f /etc/modprobe.d/blacklist-xe.conf ]; then
+    rm -f /etc/modprobe.d/blacklist-xe.conf
+    log "  已移除 /etc/modprobe.d/blacklist-xe.conf"
+fi
+
+if [ -f /etc/modprobe.d/i915.conf ]; then
+    if grep -q "enable_guc" /etc/modprobe.d/i915.conf && [ "$(wc -l < /etc/modprobe.d/i915.conf)" -le 2 ]; then
+        rm -f /etc/modprobe.d/i915.conf
+        log "  已移除 /etc/modprobe.d/i915.conf"
+    else
+        log "  /etc/modprobe.d/i915.conf 包含其他配置，保留"
+    fi
+fi
+
+# ----------------------------------------------------------
+# 3. 回滚 GRUB 参数（只移除本安装器添加过的）
+# ----------------------------------------------------------
+log "步骤 3/3: 恢复 GRUB 参数..."
+if [ -f "$GRUB_FILE" ]; then
+    CURRENT_CMDLINE=$(grep "^GRUB_CMDLINE_LINUX_DEFAULT=" "$GRUB_FILE" | head -1 | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//;s/"$//')
+
+    REMOVE_LIST=""
+    if [ -f "$GRUB_MARKER" ]; then
+        REMOVE_LIST=$(tr '\n' ' ' < "$GRUB_MARKER")
+    else
+        # 兼容 2026.11.05 旧版安装器添加过的参数
+        REMOVE_LIST="i915.enable_guc=3 module_blacklist=xe"
+    fi
+
+    NEW_CMDLINE="$CURRENT_CMDLINE"
+    for PARAM in $REMOVE_LIST; do
+        case "$PARAM" in
+            intel_iommu=on|i915.enable_guc=3|i915.max_vfs=7|module_blacklist=xe)
+                NEW_CMDLINE=$(echo "$NEW_CMDLINE" | sed "s/${PARAM//./\\.}//g")
+                ;;
+        esac
+    done
+    NEW_CMDLINE=$(echo "$NEW_CMDLINE" | xargs)
+
+    if [ "$NEW_CMDLINE" != "$CURRENT_CMDLINE" ]; then
+        sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$NEW_CMDLINE\"|" "$GRUB_FILE"
+        log "  GRUB 参数已恢复: $NEW_CMDLINE"
+        command -v update-grub >/dev/null 2>&1 && update-grub >>"$LOG" 2>&1 || true
+        command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u -k all >>"$LOG" 2>&1 || true
+        log "  GRUB 和 initramfs 已更新"
+    else
+        log "  GRUB 参数无需修改"
+    fi
+    rm -f "$GRUB_MARKER"
+fi
+
+log ""
+log "=== 卸载完成 ==="
+log "请重启系统使更改生效"
+log ""
+exit 0

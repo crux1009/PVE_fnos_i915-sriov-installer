@@ -1,0 +1,8 @@
+# 本地构建临时目录
+.build/
+
+# 飞牛打包工具（请通过官方渠道获取，不随仓库分发）
+fnpack.exe
+
+# 构建时由上游源码生成的 DKMS 源码包
+installer/app/bin/*.tar.gz

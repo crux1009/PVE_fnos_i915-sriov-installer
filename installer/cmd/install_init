@@ -1,0 +1,130 @@
+#!/bin/bash
+set -e
+
+# ============================================================
+# i915-sriov-dkms 2026.11.26 安装前检查 (install_init)
+# 目标：飞牛 fnOS 1.2.1202 / 内核 6.18.18.c1274-trim
+# 文件安装前执行，只做环境检查与依赖准备
+# ============================================================
+
+LOG="${TRIM_TEMP_LOGFILE:-/tmp/i915-sriov-install.log}"
+KVER="$(uname -r)"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [i915-installer] $1" | tee -a "$LOG"
+}
+
+error() {
+    log "ERROR: $1"
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-$LOG}"
+    exit 1
+}
+
+log "=== i915-sriov-dkms 2026.11.26 安装前检查 ==="
+log "内核: $KVER"
+log "系统: $(grep -m1 PRETTY_NAME /etc/os-release 2>/dev/null | cut -d= -f2- || echo unknown)"
+uname -a >>"$LOG" 2>&1 || true
+
+# ----------------------------------------------------------
+# 1. 基础环境
+# ----------------------------------------------------------
+if [ "$(id -u)" -ne 0 ]; then
+    error "需要 root 权限安装内核模块。"
+fi
+
+KMAJOR=$(echo "$KVER" | cut -d. -f1)
+KMINOR=$(echo "$KVER" | cut -d. -f2)
+
+SUPPORTED=0
+if [ "$KMAJOR" -eq 6 ] && { [ "$KMINOR" -eq 18 ] || [ "$KMINOR" -eq 19 ]; }; then
+    SUPPORTED=1
+elif [ "$KMAJOR" -eq 7 ] && [ "$KMINOR" -le 3 ]; then
+    SUPPORTED=1
+fi
+if [ "$SUPPORTED" -ne 1 ]; then
+    error "内核 $KVER 不在上游 2026.11.26 支持范围内（需要 6.18/6.19 或 7.0~7.3）。"
+fi
+log "  [OK] 内核版本在支持范围内 (6.18/6.19 或 7.0~7.3)"
+
+if ! command -v apt-get >/dev/null 2>&1; then
+    error "未找到 apt-get，此安装器仅支持 Debian/Ubuntu 系发行版（飞牛 fnOS）。"
+fi
+
+# ----------------------------------------------------------
+# 2. 编译依赖
+# ----------------------------------------------------------
+log "安装编译依赖..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >>"$LOG" 2>&1 || log "  apt-get update 出现警告，继续尝试..."
+apt-get install -y --no-install-recommends build-essential dkms wget ca-certificates >>"$LOG" 2>&1 || {
+    log "  依赖安装出现错误，继续检查..."
+}
+
+if ! command -v dkms >/dev/null 2>&1; then
+    error "dkms 未安装成功，请检查 apt 源后重试。"
+fi
+log "  [OK] build-essential / dkms 可用"
+
+# ----------------------------------------------------------
+# 3. 内核 headers（飞牛自定义内核常见失败点）
+# ----------------------------------------------------------
+log "检查内核 headers..."
+HEADERS_READY=0
+if [ -d "/lib/modules/$KVER/build" ] || [ -d "/usr/src/linux-headers-$KVER" ]; then
+    HEADERS_READY=1
+    log "  [OK] 已存在 headers: /lib/modules/$KVER/build"
+fi
+
+if [ "$HEADERS_READY" -eq 0 ]; then
+    BASE_VER=$(echo "$KVER" | cut -d- -f1)
+    CANDIDATES=(
+        "linux-headers-$KVER"
+        "linux-headers-${KVER%-trim}"
+        "linux-headers-$BASE_VER"
+        "linux-headers-trim"
+    )
+    for PKG in $(dpkg -l 2>/dev/null | awk '/linux-headers/ && /trim/ {print $2}'); do
+        CANDIDATES+=("$PKG")
+    done
+
+    for PKG in "${CANDIDATES[@]}"; do
+        if [ -z "$PKG" ]; then
+            continue
+        fi
+        log "  尝试安装 headers 包: $PKG"
+        apt-get install -y --no-install-recommends "$PKG" >>"$LOG" 2>&1 || true
+        if [ -d "/lib/modules/$KVER/build" ] || [ -d "/usr/src/linux-headers-$KVER" ]; then
+            HEADERS_READY=1
+            log "  [OK] headers 已通过 $PKG 就绪"
+            break
+        fi
+    done
+fi
+
+if [ "$HEADERS_READY" -ne 1 ]; then
+    {
+        echo "内核 headers 未找到，无法编译 DKMS 模块。"
+        echo "内核: $KVER"
+        echo "需要: /lib/modules/$KVER/build 或 /usr/src/linux-headers-$KVER"
+        echo "请先在飞牛应用中心/APT 安装对应版本的 linux-headers 后重试。"
+    } > "${TRIM_TEMP_LOGFILE:-$LOG}"
+    echo "--- /usr/src 内容 ---" >>"$LOG" 2>&1
+    ls -1 /usr/src 2>/dev/null >>"$LOG" 2>&1 || true
+    echo "--- 已安装 headers 包 ---" >>"$LOG" 2>&1
+    dpkg -l 2>/dev/null | grep -i linux-headers >>"$LOG" 2>&1 || true
+    exit 1
+fi
+
+# ----------------------------------------------------------
+# 4. 可选提示
+# ----------------------------------------------------------
+if command -v mokutil >/dev/null 2>&1; then
+    SB=$(mokutil --sb-state 2>/dev/null || true)
+    case "$SB" in
+        *enabled*) log "  警告: Secure Boot 已启用，外部内核模块可能需要签名后才能加载。" ;;
+    esac
+fi
+log "磁盘可用空间: $(df -h /usr/src 2>/dev/null | tail -1 || echo unknown)"
+
+log "安装前检查完成，等待文件解压..."
+exit 0

@@ -1,0 +1,116 @@
+#!/bin/bash
+set -e
+
+# ============================================================
+# i915-sriov-dkms 2026.11.26 升级前检查 (upgrade_init)
+# 覆盖安装会走 upgrade_* 回调，因此这里复刻 install_init 的
+# 依赖/headers 检查，并卸载旧版本 DKMS 模块。
+# ============================================================
+
+LOG="${TRIM_TEMP_LOGFILE:-/tmp/i915-sriov-upgrade.log}"
+KVER="$(uname -r)"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [i915-upgrade] $1" | tee -a "$LOG"
+}
+
+error() {
+    log "ERROR: $1"
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-$LOG}"
+    exit 1
+}
+
+log "=== i915-sriov-dkms 2026.11.26 升级前检查 ==="
+log "内核: $KVER"
+
+if [ "$(id -u)" -ne 0 ]; then
+    error "需要 root 权限升级内核模块。"
+fi
+
+KMAJOR=$(echo "$KVER" | cut -d. -f1)
+KMINOR=$(echo "$KVER" | cut -d. -f2)
+SUPPORTED=0
+if [ "$KMAJOR" -eq 6 ] && { [ "$KMINOR" -eq 18 ] || [ "$KMINOR" -eq 19 ]; }; then
+    SUPPORTED=1
+elif [ "$KMAJOR" -eq 7 ] && [ "$KMINOR" -le 3 ]; then
+    SUPPORTED=1
+fi
+[ "$SUPPORTED" -eq 1 ] || error "内核 $KVER 不在上游 2026.11.26 支持范围内（需要 6.18/6.19 或 7.0~7.3）。"
+log "  [OK] 内核版本在支持范围内"
+
+if ! command -v apt-get >/dev/null 2>&1; then
+    error "未找到 apt-get，此安装器仅支持 Debian/Ubuntu 系发行版（飞牛 fnOS）。"
+fi
+
+log "安装编译依赖..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >>"$LOG" 2>&1 || log "  apt-get update 出现警告，继续尝试..."
+apt-get install -y --no-install-recommends build-essential dkms wget ca-certificates >>"$LOG" 2>&1 || {
+    log "  依赖安装出现错误，继续检查..."
+}
+command -v dkms >/dev/null 2>&1 || error "dkms 未安装成功，请检查 apt 源后重试。"
+log "  [OK] build-essential / dkms 可用"
+
+log "检查内核 headers..."
+HEADERS_READY=0
+if [ -d "/lib/modules/$KVER/build" ] || [ -d "/usr/src/linux-headers-$KVER" ]; then
+    HEADERS_READY=1
+    log "  [OK] 已存在 headers: /lib/modules/$KVER/build"
+fi
+
+if [ "$HEADERS_READY" -eq 0 ]; then
+    BASE_VER=$(echo "$KVER" | cut -d- -f1)
+    CANDIDATES=(
+        "linux-headers-$KVER"
+        "linux-headers-${KVER%-trim}"
+        "linux-headers-$BASE_VER"
+        "linux-headers-trim"
+    )
+    for PKG in $(dpkg -l 2>/dev/null | awk '/linux-headers/ && /trim/ {print $2}'); do
+        CANDIDATES+=("$PKG")
+    done
+    for PKG in "${CANDIDATES[@]}"; do
+        if [ -z "$PKG" ]; then
+            continue
+        fi
+        log "  尝试安装 headers 包: $PKG"
+        apt-get install -y --no-install-recommends "$PKG" >>"$LOG" 2>&1 || true
+        if [ -d "/lib/modules/$KVER/build" ] || [ -d "/usr/src/linux-headers-$KVER" ]; then
+            HEADERS_READY=1
+            log "  [OK] headers 已通过 $PKG 就绪"
+            break
+        fi
+    done
+fi
+
+if [ "$HEADERS_READY" -ne 1 ]; then
+    {
+        echo "内核 headers 未找到，无法编译 DKMS 模块。"
+        echo "内核: $KVER"
+        echo "需要: /lib/modules/$KVER/build 或 /usr/src/linux-headers-$KVER"
+        echo "请先在飞牛应用中心/APT 安装对应版本的 linux-headers 后重试。"
+    } > "${TRIM_TEMP_LOGFILE:-$LOG}"
+    ls -1 /usr/src 2>/dev/null >>"$LOG" 2>&1 || true
+    dpkg -l 2>/dev/null | grep -i linux-headers >>"$LOG" 2>&1 || true
+    exit 1
+fi
+
+# ----------------------------------------------------------
+# 卸载旧版本 DKMS 模块（保留配置文件）
+# ----------------------------------------------------------
+log "卸载旧版本 DKMS 模块..."
+INSTALLED_VERSIONS=$(dkms status i915-sriov-dkms 2>/dev/null | grep "installed" | grep -oP 'i915-sriov-dkms/\K[^:]+' || true)
+if [ -n "$INSTALLED_VERSIONS" ]; then
+    for VER in $INSTALLED_VERSIONS; do
+        log "  卸载旧版本: $VER"
+        dkms remove "i915-sriov-dkms/$VER" --all >>"$LOG" 2>&1 || true
+        rm -rf "/usr/src/i915-sriov-dkms-$VER"
+        log "  旧版本 $VER 已卸载"
+    done
+else
+    log "  未找到已安装的旧版本"
+fi
+
+log "磁盘可用空间: $(df -h /usr/src 2>/dev/null | tail -1 || echo unknown)"
+log "升级前检查完成，等待文件解压..."
+exit 0

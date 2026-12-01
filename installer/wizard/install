@@ -1,0 +1,11 @@
+[
+  {
+    "stepTitle": "i915 SR-IOV 驱动安装",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "即将安装 i915-sriov-dkms 2026.11.26（上游 strongtz 最新版）\n\n已验证目标: 飞牛 fnOS 1.2.1202 / 内核 6.18.18.c1274-trim\n支持内核: 6.18/6.19/7.0~7.3.x\n适配平台: Intel N100/N150 等 Alder Lake-N\n\n安装将自动完成以下操作:\n- 安装 build-essential / dkms 并探测 kernel headers\n- 解压源码并通过 DKMS 现场编译 i915/xe/kvmgt/compat 模块\n- 配置 GuC (enable_guc=3) 与 SR-IOV 参数 (max_vfs=7)\n- 屏蔽 xe 驱动，添加 intel_iommu=on 等 GRUB 参数\n- 更新 initramfs，重启后生效\n\n重要提示:\n- 若提示 kernel headers 缺失，请先在飞牛中安装当前内核对应的 headers 后重试\n- Secure Boot 开启时需要先签名模块，否则重启后可能无法加载\n- SR-IOV 的 VF 创建通常还需在 PVE 宿主机侧配置，本包只负责客户机内的驱动\n- 社区维护版本，安装有一定风险，建议先备份系统"
+      }
+    ]
+  }
+]
