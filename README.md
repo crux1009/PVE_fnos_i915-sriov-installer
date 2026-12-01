@@ -22,11 +22,21 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `i915-sriov-installer.fpk` | 可直接安装的成品 FPK |
+| `i915-sriov-installer.fpk` | 当前版本（2026.11.26）成品 FPK |
+| `archive/i915-sriov-installer-2026.11.05.fpk` | 保留的旧版（2026.11.05）FPK |
 | `installer/` | FPK 源工程：`manifest`、`cmd/`、`config/`、`wizard/`、图标 |
 | `scripts/build.sh` | 从上游源码重建 FPK 的脚本 |
 
 上游 DKMS 源码**不入库**（GPL-2.0，约 3.6 MB），构建时由脚本从 GitHub 下载；fnpack 为飞牛官方打包工具，也不随仓库分发。
+
+## 下载
+
+两个版本的 FPK 都在仓库的 [Releases](../../releases) 页面提供：
+
+- `2026.11.26`：当前版本，对应根目录 `i915-sriov-installer.fpk`
+- `2026.11.05`：旧版备份，对应 `archive/i915-sriov-installer-2026.11.05.fpk`
+
+如果升级后遇到问题，可用旧版 FPK 回退（同样在飞牛应用中心手动安装后再重启）。
 
 ## 安装方法
 
